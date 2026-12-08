@@ -2,20 +2,34 @@
 #include <iostream>
 #include <bit>
 #include <bitset>
-#include "../Data/Data_8_12_0.cpp"
+#include <cstdlib>
+// The IDCM orbit can be chosen at compile time, e.g. -DDATA_FILE='"../Data/Data_8_12_12.cpp"'
+#ifndef DATA_FILE
+#define DATA_FILE "../Data/Data_8_12_0.cpp"
+#endif
+#include DATA_FILE
 
-#define NBR_RIDGES 760 //first multiple of 152 larger than 708
-#define NBR_LOOPS 121 //out of 121
+#ifndef NBR_LOOPS
+#define NBR_LOOPS 121 //out of 121 (every 8_12 orbit needs 121 loops to cover all X0)
+#endif
 #define RESULT_SIZE (1u<<24)
-#define BLOCK_SIZE 76
 #define SUB_BLOCK 4
+#define BLOCK_SIZE (NBR_FACETS / SUB_BLOCK) // 76 for 304 facets, 78 for 312 facets
 #define DIVISOR (32/SUB_BLOCK)
+// Number of ridges, rounded up to a multiple of BLOCK_SIZE: 708 ridges for orbits 0 and 15,
+// 720 for orbits 12 and 13, hence 760 (= 10 * 76) and 780 (= 10 * 78) respectively.
+#ifndef NBR_RIDGES
+#define NBR_RIDGES (((720 + BLOCK_SIZE - 1) / BLOCK_SIZE) * BLOCK_SIZE)
+#endif
 #define CUDA_CORES 3584
 using namespace std;
 
+static_assert(NBR_FACETS % SUB_BLOCK == 0, "NBR_FACETS must be a multiple of SUB_BLOCK");
+static_assert(NBR_RIDGES % BLOCK_SIZE == 0, "NBR_RIDGES must be a multiple of BLOCK_SIZE");
+
 struct StructX0 {
     unsigned long X0 = 0ul;
-    unsigned int precalc[10] = {0u};
+    unsigned int precalc[(BLOCK_SIZE + DIVISOR - 1) / DIVISOR] = {0u};
 };
 
 const int nbrX0 = NBR_X0;
@@ -69,7 +83,8 @@ __global__ void kernel(StructX0 structX0[]) {
         }
         if (__syncthreads_or(stop)) continue;
         if (threadIdx.x == 0) {
-            out[atomicAdd(&nOut, 1)] = (X0 | (unsigned long) (X1 ^ (1u << 31)));
+            int idx = atomicAdd(&nOut, 1);
+            if (idx < RESULT_SIZE) out[idx] = (X0 | (unsigned long) (X1 ^ (1u << 31)));
         }
     }
 
@@ -100,6 +115,11 @@ int main() {
     }
     for (int k = 0; k < NBR_FACETS; k++) {
         for (int l = 0; l < N; l++) {
+            if (M[l][k] < 0 || M[l][k] >= NBR_RIDGES) {
+                cerr << "Ridge index " << M[l][k] << " does not fit in NBR_RIDGES=" << NBR_RIDGES
+                     << ", recompile with a larger -DNBR_RIDGES (multiple of " << BLOCK_SIZE << ")\n";
+                return EXIT_FAILURE;
+            }
             mi[k % SUB_BLOCK][l][k / SUB_BLOCK] = M[l][k];
         }
     }
@@ -110,14 +130,45 @@ int main() {
     }
     for (int i = 1; i < NBR_GROUPS; i++) {
         int position = 0;
-        for (int j = 0; j < (1ul << (list_groups[i])); j++) {
-            if (__popcount(j) <= 2) {
+        for (unsigned int j = 0; j < (1u << (list_groups[i])); j++) {
+            if (std::popcount(j) <= 2) {
                 unsigned long jl = j;
                 list_elementary[i - 1][position] = (jl << list_shifts[i]);
                 position += 1;
             }
         }
         list_ref[i - 1] = position;
+    }
+    // Check that the split of the generators between X0 (64 bits) and X1 (32 bits, bit 31 being reserved)
+    // is valid, and that NBR_X0, NBR_X1 and NBR_LOOPS cover every combination exactly once
+    if (sizeVectX0 + sizeVectX1 != NBR_GROUPS - 1) {
+        cerr << "sizeVectX0 + sizeVectX1 must be equal to NBR_GROUPS - 1\n";
+        return EXIT_FAILURE;
+    }
+    unsigned long totalX0 = 1, totalX1 = 1;
+    for (int i = 0; i < sizeVectX0; i++) totalX0 *= list_ref[i];
+    for (int i = sizeVectX0; i < NBR_GROUPS - 1; i++) {
+        totalX1 *= list_ref[i];
+        for (unsigned int k = 0; k < list_ref[i]; k++) {
+            if (list_elementary[i][k] >> 31) {
+                cerr << "The generators of X1 do not fit in bits 0 to 30 (group " << i + 1
+                     << "), move groups from X1 to X0 by increasing sizeVectX0\n";
+                return EXIT_FAILURE;
+            }
+        }
+    }
+    if (totalX1 != (unsigned long) NBR_X1) {
+        cerr << "NBR_X1 must be " << totalX1 << " for this data file\n";
+        return EXIT_FAILURE;
+    }
+    if ((unsigned long) NBR_X0 * NBR_LOOPS > totalX0) {
+        cerr << "NBR_X0 * NBR_LOOPS = " << (unsigned long) NBR_X0 * NBR_LOOPS << " exceeds the " << totalX0
+             << " values of X0\n";
+        return EXIT_FAILURE;
+    }
+    if ((unsigned long) NBR_X0 * NBR_LOOPS < totalX0) {
+        cerr << "Note: partial enumeration of " << (unsigned long) NBR_X0 * NBR_LOOPS << " out of the " << totalX0
+             << " values of X0\n";
     }
     //Initialiser les listX1
     unsigned int X1;
@@ -149,23 +200,30 @@ int main() {
         for (auto & dataX0 : listX0) {
             for (int i = 0; i < BLOCK_SIZE; i++) {
                 for (int k = 0; k < SUB_BLOCK; k++) {
-                    if ((__popcount(dataX0.X0 & A[i * SUB_BLOCK + k])) & 1u) {
+                    if ((std::popcount(dataX0.X0 & A[i * SUB_BLOCK + k])) & 1u) {
                         dataX0.precalc[i / DIVISOR] |= (1u << (SUB_BLOCK * (i % DIVISOR) + k));
                     }
                 }
             }
         }
         kernel<<<NBR_X0, BLOCK_SIZE>>>(listX0);
-        cudaError_t cudaerr = cudaDeviceSynchronize();
-        if (cudaerr != cudaSuccess)
-            printf("kernel launch failed with error \"%s\".\n",
-                   cudaGetErrorString(cudaerr));
+        cudaError_t cudaerr = cudaGetLastError();
+        if (cudaerr == cudaSuccess) cudaerr = cudaDeviceSynchronize();
+        if (cudaerr != cudaSuccess) {
+            cerr << "kernel launch failed with error \"" << cudaGetErrorString(cudaerr) << "\".\n";
+            return EXIT_FAILURE;
+        }
+        if (nOut > (int) RESULT_SIZE) {
+            cerr << "Result buffer overflow in loop " << l << ": " << nOut << " results for "
+                 << RESULT_SIZE << " slots, increase RESULT_SIZE\n";
+            return EXIT_FAILURE;
+        }
         if (nOut > (1u << 23)) {
             for (int i = 0; i < nOut; i++) {
                 first_appeared = false;
                 cout << '[';
                 for (int j = 0; j < NBR_FACETS; j++) {
-                    if (__popcount(out[i] & A[j]) & 1ul) {
+                    if (std::popcount(out[i] & A[j]) & 1ul) {
                         if (first_appeared) cout << ',';
                         first_appeared = true;
                         cout << F[j];
@@ -183,7 +241,7 @@ int main() {
             cout << '[';
             first_appeared = false;
             for (int j = 0; j < NBR_FACETS; j++) {
-                if (__popcount(out[i] & A[j]) & 1ul) {
+                if (std::popcount(out[i] & A[j]) & 1ul) {
                     if (first_appeared) cout << ',';
                     first_appeared = true;
                     cout << F[j];

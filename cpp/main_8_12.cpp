@@ -1,7 +1,11 @@
 #include <iostream>
 #include <bit>
 #include <cstring>
-#include "../Data/Data_8_12_0.cpp"
+// The IDCM orbit can be chosen at compile time, e.g. -DDATA_FILE='"../Data/Data_8_12_12.cpp"'
+#ifndef DATA_FILE
+#define DATA_FILE "../Data/Data_8_12_0.cpp"
+#endif
+#include DATA_FILE
 #include <string>
 #include <algorithm>
 #include <iostream>
@@ -9,9 +13,14 @@
 
 using namespace std;
 
-#define NBR_RIDGES 708
+// 708 ridges for orbits 0 and 15, 720 for orbits 12 and 13
+#ifndef NBR_RIDGES
+#define NBR_RIDGES 720
+#endif
 #define RESULT_SIZE (1u<<25)
-#define NBR_LOOPS 1
+#ifndef NBR_LOOPS
+#define NBR_LOOPS 1 //the first batch of NBR_X0 values only, for comparison with the GPU output
+#endif
 #define DIVISOR 32
 
 struct StructX0 {
@@ -46,6 +55,15 @@ int main() {
     unsigned int list_ref[NBR_GROUPS - 1];
     unsigned long list_elementary[NBR_GROUPS - 1][11];
     unsigned long X0;
+    for (int l = 0; l < N; l++) {
+        for (int k = 0; k < NBR_FACETS; k++) {
+            if (M[l][k] < 0 || M[l][k] >= NBR_RIDGES) {
+                cerr << "Ridge index " << M[l][k] << " does not fit in NBR_RIDGES=" << NBR_RIDGES
+                     << ", recompile with a larger -DNBR_RIDGES\n";
+                return 1;
+            }
+        }
+    }
     //Initialiser les shifts et les générateurs de combinaison linéaire
     list_shifts[NBR_GROUPS - 1] = 64 - NBR_GENERATORS;
     for (int k = NBR_GROUPS - 2; k > -1; k--) {
@@ -53,14 +71,45 @@ int main() {
     }
     for (int i = 1; i < NBR_GROUPS; i++) {
         int position = 0;
-        for (int j = 0; j < (1ul << (list_groups[i])); j++) {
-            if (__popcount(j) <= 2) {
+        for (unsigned int j = 0; j < (1u << (list_groups[i])); j++) {
+            if (std::popcount(j) <= 2) {
                 unsigned long jl = j;
                 list_elementary[i - 1][position] = (jl << list_shifts[i]);
                 position += 1;
             }
         }
         list_ref[i - 1] = position;
+    }
+    // Check that the split of the generators between X0 (64 bits) and X1 (32 bits, bit 31 being reserved)
+    // is valid, and that NBR_X0, NBR_X1 and NBR_LOOPS cover every combination exactly once
+    if (sizeVectX0 + sizeVectX1 != NBR_GROUPS - 1) {
+        cerr << "sizeVectX0 + sizeVectX1 must be equal to NBR_GROUPS - 1\n";
+        return 1;
+    }
+    unsigned long totalX0 = 1, totalX1 = 1;
+    for (int i = 0; i < sizeVectX0; i++) totalX0 *= list_ref[i];
+    for (int i = sizeVectX0; i < NBR_GROUPS - 1; i++) {
+        totalX1 *= list_ref[i];
+        for (unsigned int k = 0; k < list_ref[i]; k++) {
+            if (list_elementary[i][k] >> 31) {
+                cerr << "The generators of X1 do not fit in bits 0 to 30 (group " << i + 1
+                     << "), move groups from X1 to X0 by increasing sizeVectX0\n";
+                return 1;
+            }
+        }
+    }
+    if (totalX1 != (unsigned long) NBR_X1) {
+        cerr << "NBR_X1 must be " << totalX1 << " for this data file\n";
+        return 1;
+    }
+    if ((unsigned long) NBR_X0 * NBR_LOOPS > totalX0) {
+        cerr << "NBR_X0 * NBR_LOOPS = " << (unsigned long) NBR_X0 * NBR_LOOPS << " exceeds the " << totalX0
+             << " values of X0\n";
+        return 1;
+    }
+    if ((unsigned long) NBR_X0 * NBR_LOOPS < totalX0) {
+        cerr << "Note: partial enumeration of " << (unsigned long) NBR_X0 * NBR_LOOPS << " out of the " << totalX0
+             << " values of X0\n";
     }
     //Initialiser les listX1
     unsigned int X1;
@@ -95,7 +144,7 @@ int main() {
         }
         for (auto &dataX0: listX0) {
             for (int i = 0; i < NBR_FACETS; i++) {
-                if ((__popcount(dataX0.X0 & A[i])) & 1u) {
+                if ((std::popcount(dataX0.X0 & A[i])) & 1u) {
                     dataX0.precalc[i / DIVISOR] |= (1u << (i % DIVISOR));
                 }
             }
@@ -110,7 +159,7 @@ int main() {
                 count = 0;
                 skip = false;
                 for (int j = 0; j < NBR_FACETS; j++) {
-                    Ax[j] = __popcount(a[j] & X1_val) & 1;
+                    Ax[j] = std::popcount(a[j] & X1_val) & 1;
                     if (Ax[j]) count++;
                     if (count > MAX_NBR_FACETS) {
                         skip = true;
@@ -135,7 +184,7 @@ int main() {
                 cout << '[';
                 first_appeared = false;
                 for (int j = 0; j < NBR_FACETS; j++) {
-                    if (__popcount((X0_val | (unsigned long) (X1_val ^ (1u << 31))) & A[j]) & 1ul) {
+                    if (std::popcount((X0_val | (unsigned long) (X1_val ^ (1u << 31))) & A[j]) & 1ul) {
                         if (first_appeared) cout << ',';
                         first_appeared = true;
                         cout << F[j];

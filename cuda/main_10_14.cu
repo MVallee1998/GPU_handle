@@ -107,8 +107,8 @@ int main() {
     }
     for (int i = 1; i < NBR_GROUPS; i++) {
         int position = 0;
-        for (int j = 0; j < (1ul << (list_groups[i])); j++) {
-            if (__popcount(j) <= 2) {
+        for (unsigned int j = 0; j < (1u << (list_groups[i])); j++) {
+            if (std::popcount(j) <= 2) {
                 unsigned long jl = j;
                 list_elementary[i - 1][position] = (jl << list_shifts[i]);
                 position += 1;
@@ -146,7 +146,7 @@ int main() {
         for (auto & dataX0 : listX0) {
             for (int i = 0; i < BLOCK_SIZE; i++) {
                 for (int k = 0; k < SUB_BLOCK; k++) {
-                    if ((__popcount(dataX0.X0 & A[i * SUB_BLOCK + k])) & 1u) {
+                    if ((std::popcount(dataX0.X0 & A[i * SUB_BLOCK + k])) & 1u) {
                         dataX0.precalc[i / DIVISOR] |= (1u << (SUB_BLOCK * (i % DIVISOR) + k));
                     }
                 }
@@ -162,7 +162,7 @@ int main() {
                 first_appeared = false;
                 cout << '[';
                 for (int j = 0; j < NBR_FACETS; j++) {
-                    if (__popcount(out[i] & A[j]) & 1ul) {
+                    if (std::popcount(out[i] & A[j]) & 1ul) {
                         if (first_appeared) cout << ',';
                         first_appeared = true;
                         cout << F[j];
@@ -180,7 +180,7 @@ int main() {
             cout << '[';
             first_appeared = false;
             for (int j = 0; j < NBR_FACETS; j++) {
-                if (__popcount(out[i] & A[j]) & 1ul) {
+                if (std::popcount(out[i] & A[j]) & 1ul) {
                     if (first_appeared) cout << ',';
                     first_appeared = true;
                     cout << F[j];
