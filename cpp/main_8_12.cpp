@@ -9,7 +9,6 @@
 #include <string>
 #include <algorithm>
 #include <iostream>
-#include <omp.h>
 
 using namespace std;
 
@@ -30,7 +29,6 @@ struct StructX0 {
 
 const int nbrX0 = NBR_X0;
 const int nbrX1 = NBR_X1;
-int r[NBR_RIDGES];
 unsigned int listX1[nbrX1];
 //unsigned long out[RESULT_SIZE];
 //int nOut = 0;
@@ -121,13 +119,6 @@ int main() {
         X1_val = X1;
         increment_vect(vectX1, list_ref, sizeVectX0, sizeVectX1);
     }
-    bool first_appeared;
-    int count;
-    bool Ax[NBR_FACETS];
-    bool skip;
-    unsigned long X0_val;
-    unsigned int a[NBR_FACETS];
-
     for (int l = 0; l < NBR_LOOPS; l++) {
         for (auto &dataX0: listX0) {
             for (unsigned int &dataPrecalc: dataX0.precalc) {
@@ -149,15 +140,22 @@ int main() {
                 }
             }
         }
-        #pragma omp parallel for shared(listX0,M,a) private(X0_val,Ax,r,count,skip,first_appeared,F)
-        for (auto & dataX0: listX0) {
+        // Thread-safe with -fopenmp: the working arrays and counters are local to each iteration,
+        // A, M, F and listX1 are only read, and each output line is written in a critical section
+        // (the lines then come out in an arbitrary order, compare sorted outputs)
+        #pragma omp parallel for schedule(dynamic, 256)
+        for (int idx = 0; idx < nbrX0; idx++) {
+            const StructX0 &dataX0 = listX0[idx];
+            unsigned int a[NBR_FACETS];
+            int r[NBR_RIDGES];
+            bool Ax[NBR_FACETS];
             for (int j = 0; j < NBR_FACETS; j++) a[j] = ((A[j] << 33) >> 33)| (((dataX0.precalc[j/DIVISOR] >> (j % DIVISOR)) & 1u) << 31);
-            X0_val = dataX0.X0;
-            for (unsigned int &X1_val: listX1) {
+            const unsigned long X0_val = dataX0.X0;
+            for (const unsigned int &X1_val: listX1) {
                 memset(r, 0, sizeof(r));
                 memset(Ax,false, sizeof(Ax));
-                count = 0;
-                skip = false;
+                int count = 0;
+                bool skip = false;
                 for (int j = 0; j < NBR_FACETS; j++) {
                     Ax[j] = std::popcount(a[j] & X1_val) & 1;
                     if (Ax[j]) count++;
@@ -181,16 +179,18 @@ int main() {
                     if (skip) break;
                 }
                 if (skip) continue;
-                cout << '[';
-                first_appeared = false;
+                string line = "[";
+                bool first_appeared = false;
                 for (int j = 0; j < NBR_FACETS; j++) {
                     if (std::popcount((X0_val | (unsigned long) (X1_val ^ (1u << 31))) & A[j]) & 1ul) {
-                        if (first_appeared) cout << ',';
+                        if (first_appeared) line += ',';
                         first_appeared = true;
-                        cout << F[j];
+                        line += to_string(F[j]);
                     }
                 }
-                cout << ']' << endl;
+                line += "]\n";
+                #pragma omp critical
+                cout << line;
             }
         }
     }
